@@ -1,0 +1,126 @@
+---
+- name: Instal·lar Docker, kubectl i Minikube
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    k8s_version: "v1.37"
+    repo_url: ""       # URL git de este proyecto (opcional)
+    p2_deploy: false
+    release: "{{ ansible_facts['distribution_release'] }}"
+    old_ubuntu: "{{ ansible_facts['distribution_version'] is version('26.04', '<') }}"
+    k8s_url: "https://pkgs.k8s.io/core:/stable:/{{ k8s_version }}/deb/"
+
+  tasks:
+    - name: Instal·lar dependències
+      ansible.builtin.apt:
+        name: "{{ item }}"
+        state: present
+        update_cache: true
+      become: true
+      loop:
+        - apt-transport-https
+        - ca-certificates
+        - curl
+        - software-properties-common
+        - gnupg
+        - python3-debian
+        - git
+
+    # Forma del enunciado: solo Ubuntu anterior a 26.04
+    - name: Claus i repositoris amb apt_key
+      when: old_ubuntu | bool
+      block:
+        - name: Clau GPG de Docker
+          ansible.builtin.apt_key:
+            url: https://download.docker.com/linux/ubuntu/gpg
+            keyring: /etc/apt/keyrings/docker.gpg
+        - name: Repositori de Docker
+          ansible.builtin.apt_repository:
+            repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu {{ release }} stable"
+            filename: docker
+        - name: Clau GPG de Kubernetes
+          ansible.builtin.apt_key:
+            url: "{{ k8s_url }}Release.key"
+            keyring: /etc/apt/keyrings/kubernetes.gpg
+        - name: Repositori de Kubernetes
+          ansible.builtin.apt_repository:
+            repo: "deb [signed-by=/etc/apt/keyrings/kubernetes.gpg] {{ k8s_url }} /"
+            filename: kubernetes
+
+    # Forma moderna: Ubuntu 26.04 o posterior
+    - name: Claus i repositoris amb deb822_repository
+      when: not (old_ubuntu | bool)
+      block:
+        - name: Docker
+          ansible.builtin.deb822_repository:
+            name: docker
+            types: deb
+            uris: https://download.docker.com/linux/ubuntu
+            suites: "{{ release }}"
+            components: stable
+            architectures: amd64
+            signed_by: https://download.docker.com/linux/ubuntu/gpg
+        - name: Kubernetes
+          ansible.builtin.deb822_repository:
+            name: kubernetes
+            types: deb
+            uris: "{{ k8s_url }}"
+            suites: /
+            signed_by: "{{ k8s_url }}Release.key"
+
+    - name: Actualitzar la cache APT
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Instal·lar Docker i kubectl
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - kubectl
+        state: present
+
+    - name: Permetre Docker a l'usuari
+      ansible.builtin.user:
+        name: adminp
+        groups: docker
+        append: true
+
+    - name: Instal·lar Minikube
+      ansible.builtin.shell: |
+        set -e
+        curl -fsSLo /tmp/minikube https://github.com/kubernetes/minikube/releases/latest/download/minikube-linux-amd64
+        chmod +x /tmp/minikube
+        mv /tmp/minikube /usr/local/bin/minikube
+      args:
+        creates: /usr/local/bin/minikube
+
+    - name: Descarregar el codi de la P2 (git)
+      ansible.builtin.shell: |
+        set -e
+        tmp=$(mktemp -d)
+        git clone --depth 1 {{ repo_url }} "$tmp"
+        cp -r "$tmp/p2" /home/adminp/p2
+        rm -rf "$tmp"
+      args:
+        creates: /home/adminp/p2
+      become_user: adminp
+      when: repo_url | length > 0
+
+    - name: Copiar el codi de la P2 (sense git)
+      ansible.builtin.copy:
+        src: p2/
+        dest: /home/adminp/p2/
+        owner: adminp
+        group: adminp
+      when: repo_url | length == 0
+
+    - name: Instal·lar la P2
+      ansible.builtin.shell: bash deploy.sh
+      args:
+        chdir: /home/adminp/p2
+      become_user: adminp
+      when: p2_deploy | bool
